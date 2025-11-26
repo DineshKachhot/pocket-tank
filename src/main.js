@@ -16,16 +16,16 @@ const CONSTANTS = {
 };
 
 const WEAPONS = [
-  { id: 'standard', name: 'Standard Shell', damage: 30, radius: 40, color: '#fff' },
-  { id: 'big_shot', name: 'Big Shot', damage: 40, radius: 80, color: '#ffaa00', heavy: true },
-  { id: 'sniper', name: 'Sniper', damage: 50, radius: 20, color: '#ff0000', fast: true },
-  { id: 'dirt_mover', name: 'Dirt Mover', damage: 10, radius: 120, color: '#8B4513', terrainOnly: true },
-  { id: 'nuke', name: 'Nuke', damage: 60, radius: 150, color: '#00ff00' },
-  { id: 'heal', name: 'Repair Kit', damage: -30, radius: 40, color: '#00ffff' },
-  { id: 'cluster', name: 'Cluster Bomb', damage: 10, radius: 30, color: '#ff00ff', cluster: true },
-  { id: 'bouncer', name: 'Leap Frog', damage: 35, radius: 40, color: '#88ff88', bounces: 1 },
-  { id: 'digger', name: 'Digger', damage: 30, radius: 30, color: '#aaaaaa', digs: true },
-  { id: 'volcano', name: 'Volcano', damage: 15, radius: 30, color: '#ff5500', volcano: true }
+  { id: 'standard', name: 'Standard Shell', damage: 50, radius: 40, color: '#fff', impact: 'area' },
+  { id: 'big_shot', name: 'Big Shot', damage: 80, radius: 80, color: '#ffaa00', heavy: true, impact: 'heavy' },
+  { id: 'sniper', name: 'Sniper', damage: 90, radius: 20, color: '#ff0000', fast: true, impact: 'direct' },
+  { id: 'dirt_mover', name: 'Dirt Mover', damage: 20, radius: 120, color: '#8B4513', terrainOnly: true },
+  { id: 'nuke', name: 'Nuke', damage: 95, radius: 150, color: '#00ff00', impact: 'massive' },
+  { id: 'heal', name: 'Repair Kit', damage: -40, radius: 40, color: '#00ffff', impact: 'area' },
+  { id: 'cluster', name: 'Cluster Bomb', damage: 25, radius: 30, color: '#ff00ff', cluster: true, impact: 'area' },
+  { id: 'bouncer', name: 'Leap Frog', damage: 55, radius: 40, color: '#88ff88', bounces: 1, impact: 'area' },
+  { id: 'digger', name: 'Digger', damage: 45, radius: 30, color: '#aaaaaa', digs: true, impact: 'area' },
+  { id: 'volcano', name: 'Volcano', damage: 30, radius: 30, color: '#ff5500', volcano: true, impact: 'area' }
 ];
 
 // --- State Management ---
@@ -98,7 +98,67 @@ const ui = {
   angleMinus: document.getElementById('angle-minus'),
   powerPlus: document.getElementById('power-plus'),
   powerMinus: document.getElementById('power-minus'),
+  powerPlus: document.getElementById('power-plus'),
+  powerMinus: document.getElementById('power-minus'),
 };
+
+// --- Audio ---
+const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+let moveOscillator = null;
+let moveGain = null;
+
+function playSound(type) {
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+
+  const osc = audioCtx.createOscillator();
+  const gainNode = audioCtx.createGain();
+  osc.connect(gainNode);
+  gainNode.connect(audioCtx.destination);
+
+  if (type === 'fire') {
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(100, audioCtx.currentTime + 0.1);
+    gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.1);
+  } else if (type === 'explode') {
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(100, audioCtx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(10, audioCtx.currentTime + 0.3);
+    gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.3);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.3);
+  }
+}
+
+function startMoveSound() {
+  if (moveOscillator) return;
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+
+  moveOscillator = audioCtx.createOscillator();
+  moveGain = audioCtx.createGain();
+
+  moveOscillator.type = 'sawtooth';
+  moveOscillator.frequency.value = 50; // Low rumble
+  moveGain.gain.value = 0.05;
+
+  moveOscillator.connect(moveGain);
+  moveGain.connect(audioCtx.destination);
+  moveOscillator.start();
+}
+
+function stopMoveSound() {
+  if (moveOscillator) {
+    moveOscillator.stop();
+    moveOscillator.disconnect();
+    moveGain.disconnect();
+    moveOscillator = null;
+    moveGain = null;
+  }
+}
 
 // --- Initialization ---
 function init() {
@@ -108,7 +168,15 @@ function init() {
   generateTerrain();
   resetPlayers();
   setupInput();
-  initWeapons();
+  // initWeapons called in updateUI now
+
+  // Canvas click to restart if game over
+  canvas.addEventListener('click', () => {
+    if (state.phase === 'GAMEOVER') {
+      generateTerrain();
+      resetPlayers();
+    }
+  });
 
   requestAnimationFrame(loop);
 }
@@ -190,24 +258,42 @@ function resetPlayers() {
   state.projectiles = [];
   state.particles = [];
 
-  // P1
-  state.players[0].x = 100;
+  // P1 - Random position in left half (padding to center-padding)
+  const padding = 50;
+  const halfWidth = CONSTANTS.CANVAS_WIDTH / 2;
+  state.players[0].x = padding + Math.random() * (halfWidth - 2 * padding);
   state.players[0].health = 100;
   state.players[0].fuel = CONSTANTS.MAX_FUEL;
-  state.players[0].angle = 45;
+  state.players[0].angle = Math.floor(Math.random() * 181);
+  state.players[0].power = Math.floor(Math.random() * 101);
   state.players[0].score = 0;
+  state.players[0].wheelRotation = 0;
+  state.players[0].inventory = {};
 
-  // P2
-  state.players[1].x = CONSTANTS.CANVAS_WIDTH - 100;
+  // P2 - Random position in right half (center+padding to width-padding)
+  state.players[1].x = halfWidth + padding + Math.random() * (halfWidth - 2 * padding);
   state.players[1].health = 100;
   state.players[1].fuel = CONSTANTS.MAX_FUEL;
-  state.players[1].angle = 135;
+  state.players[1].angle = Math.floor(Math.random() * 181);
+  // Ensure power is different from P1
+  do {
+    state.players[1].power = Math.floor(Math.random() * 101);
+  } while (state.players[1].power === state.players[0].power);
   state.players[1].score = 0;
+  state.players[1].wheelRotation = 0;
+  state.players[1].inventory = {};
+
+  // Init Inventory
+  WEAPONS.forEach(w => {
+    state.players[0].inventory[w.id] = (w.id === 'standard') ? Infinity : 1;
+    state.players[1].inventory[w.id] = (w.id === 'standard') ? Infinity : 1;
+  });
 
   updatePlayerY(state.players[0]);
   updatePlayerY(state.players[1]);
 
   updateUI();
+  updateWeaponList();
 }
 
 function updatePlayerY(player) {
@@ -264,10 +350,12 @@ function setupInput() {
   const startMove = (dir) => {
     if (state.phase !== 'AIMING') return;
     if (moveInterval) clearInterval(moveInterval);
+    startMoveSound();
     moveInterval = setInterval(() => movePlayer(dir), 16);
   };
   const stopMove = () => {
     if (moveInterval) clearInterval(moveInterval);
+    stopMoveSound();
   };
 
   ui.moveLeftBtn.addEventListener('mousedown', () => startMove(-1));
@@ -315,24 +403,83 @@ function movePlayer(dir) {
   // Slope check (optional, simple for now)
   // just set X and update Y
   p.x = nextX;
+  p.wheelRotation = (p.wheelRotation || 0) + (dir * 0.2);
   updatePlayerY(p);
   p.fuel -= 1;
 
   updateUI();
 }
 
+function updateWeaponList() {
+  const p = getCurrentPlayer();
+
+  // 1. Rebuild the select options
+  ui.weaponSelect.innerHTML = '';
+  WEAPONS.forEach((w, i) => {
+    const count = p.inventory[w.id];
+    if (count > 0) { // Infinity or > 0
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.innerText = `${w.name} (${count === Infinity ? '∞' : count})`;
+      ui.weaponSelect.appendChild(opt);
+    }
+  });
+
+  // 2. Validate current selection
+  // If current weapon is out of ammo, switch to Standard (0)
+  // Or if weaponIndex is undefined/null
+  if (p.weaponIndex === undefined || p.weaponIndex === null) p.weaponIndex = 0;
+
+  const currentWeapon = WEAPONS[p.weaponIndex];
+  if (!currentWeapon || (p.inventory[currentWeapon.id] <= 0 && p.inventory[currentWeapon.id] !== Infinity)) {
+    p.weaponIndex = 0;
+  }
+
+  // 3. Sync UI
+  // Ensure the value exists in the options
+  let optionExists = false;
+  for (let i = 0; i < ui.weaponSelect.options.length; i++) {
+    if (parseInt(ui.weaponSelect.options[i].value) === p.weaponIndex) {
+      optionExists = true;
+      break;
+    }
+  }
+
+  if (!optionExists) {
+    // Fallback to 0 (Standard) which should always be there
+    p.weaponIndex = 0;
+  }
+
+  ui.weaponSelect.value = p.weaponIndex;
+}
+
 function fireProjectile() {
   if (state.phase !== 'AIMING') return;
 
   const p = getCurrentPlayer();
+  const weapon = WEAPONS[p.weaponIndex];
+
+  // Safety Check: Ammo
+  if (p.inventory[weapon.id] <= 0 && p.inventory[weapon.id] !== Infinity) {
+    // Should have been caught by updateWeaponList, but just in case
+    playSound('error'); // Optional
+    return;
+  }
+
+  playSound('fire');
   state.phase = 'FIRING';
   ui.fireBtn.disabled = true;
+
+  // Consume Ammo immediately
+  if (p.inventory[weapon.id] !== Infinity) {
+    p.inventory[weapon.id]--;
+    updateWeaponList(); // Update UI to reflect ammo change
+  }
 
   // Calculate vector
   const rad = (p.angle * Math.PI) / 180;
   const power = p.power * 0.3; // Scale down
 
-  const vx = Math.cos(rad) * power * (p.angle > 90 || p.angle < 270 ? -1 : 1);
   // Wait, angle 0 is Right. 90 Down? 
   // Standard math: 0 is Right (East), 90 is Down (South) in canvas (+y is down).
   // We want 0 to be Right, 180 Left. 
@@ -355,8 +502,6 @@ function fireProjectile() {
   // Start at turret tip
   const startX = p.x + Math.cos(rads) * CONSTANTS.TURRET_LENGTH;
   const startY = (p.y - CONSTANTS.TANK_HEIGHT) - Math.sin(rads) * CONSTANTS.TURRET_LENGTH;
-
-  const weapon = WEAPONS[p.weaponIndex];
 
   // Cluster / Volcano logic could fire multiple, but for now 1 main projectile
   state.projectiles.push({
@@ -521,6 +666,7 @@ function getTerrainHeight(x) {
 }
 
 function explode(projectile, x, y) {
+  playSound('explode');
   const weapon = projectile ? projectile.weapon : { radius: 60, damage: 20, color: '#fff' };
 
   // --- 1. Visual Effects ---
@@ -625,14 +771,35 @@ function explode(projectile, x, y) {
   if (weapon.id !== 'dirt_mover') {
     state.players.forEach(p => {
       const dist = Math.sqrt(Math.pow(p.x - x, 2) + Math.pow(p.y - y, 2));
+      const hitRadius = r + 20; // Radius + tank buffer
 
       // Hitbox check
-      if (dist < r + 20) {
-        // Falloff
-        let dmgFactor = (1 - dist / (r + 20));
+      if (dist < hitRadius) {
+        // Calculate Damage Factor based on Impact Characteristic
+        let dmgFactor = 0;
+        const normalizedDist = dist / hitRadius; // 0 (center) to 1 (edge)
 
-        // Sniper: No falloff, full damage if hit
-        if (weapon.id === 'sniper') dmgFactor = 1;
+        switch (weapon.impact) {
+          case 'direct':
+            dmgFactor = 1; // Full damage anywhere in radius
+            break;
+          case 'heavy':
+            // Quadratic: (1-x)^2. High damage at center, drops fast.
+            dmgFactor = Math.pow(1 - normalizedDist, 2);
+            break;
+          case 'massive':
+            // Root: (1-x)^0.5. High damage over wider area.
+            dmgFactor = Math.sqrt(Math.max(0, 1 - normalizedDist));
+            break;
+          case 'area':
+          default:
+            // Linear: 1-x. Standard falloff.
+            dmgFactor = 1 - normalizedDist;
+            break;
+        }
+
+        // Ensure valid factor
+        dmgFactor = Math.max(0, dmgFactor);
 
         const effect = Math.floor(dmgFactor * weapon.damage);
         if (effect !== 0) {
@@ -660,11 +827,7 @@ function nextTurn() {
 
   state.turnCount++;
 
-  // Check for max turns (10 total, 5 each)
-  if (state.turnCount >= 10) {
-    endGameByScore();
-    return;
-  }
+  // Infinite turns until win
 
   state.turn = (state.turn + 1) % 2;
   state.phase = 'AIMING';
@@ -678,6 +841,7 @@ function nextTurn() {
   ui.powerInput.value = getCurrentPlayer().power;
 
   updateUI();
+  updateWeaponList();
 }
 
 function checkWin() {
@@ -688,9 +852,7 @@ function checkWin() {
   if (winner) {
     state.phase = 'GAMEOVER';
     state.winner = winner;
-    ui.winnerText.innerText = `${winner.name} Wins!`;
-    ui.winnerText.style.color = winner.color;
-    ui.gameOverModal.classList.remove('hidden');
+    // No modal, just state for draw()
   }
 }
 
@@ -734,18 +896,22 @@ function draw() {
   ctx.fillStyle = '#0f0f1a';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Sky/Grid
-  ctx.strokeStyle = '#1a1a2e';
-  ctx.lineWidth = 1;
-  for (let i = 0; i < canvas.width; i += 50) {
-    ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, canvas.height); ctx.stroke();
-  }
-  for (let i = 0; i < canvas.height; i += 50) {
-    ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(canvas.width, i); ctx.stroke();
-  }
+  // Sky Gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  skyGrad.addColorStop(0, '#000011');
+  skyGrad.addColorStop(1, '#1a1a3a');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Stars (Static for now, could be state)
+  // ... skip for perf or add to state later
 
   // Terrain
-  ctx.fillStyle = '#2a9d8f';
+  const groundGrad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  groundGrad.addColorStop(0, '#2a9d8f'); // Top
+  groundGrad.addColorStop(1, '#1a535c'); // Bottom
+
+  ctx.fillStyle = groundGrad;
   ctx.beginPath();
   ctx.moveTo(0, canvas.height);
   for (let i = 0; i < state.terrain.length; i++) {
@@ -754,9 +920,14 @@ function draw() {
   ctx.lineTo(canvas.width, canvas.height);
   ctx.fill();
 
-  // Terrain Line
-  ctx.strokeStyle = '#264653';
-  ctx.lineWidth = 2;
+  // Grass Top
+  ctx.strokeStyle = '#4ecdc4';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  for (let i = 0; i < state.terrain.length; i++) {
+    if (i === 0) ctx.moveTo(i, state.terrain[i]);
+    else ctx.lineTo(i, state.terrain[i]);
+  }
   ctx.stroke();
 
   // Tanks
@@ -766,37 +937,109 @@ function draw() {
     ctx.save();
     ctx.translate(p.x, p.y);
 
-    // Turret
-    ctx.save();
-    ctx.translate(0, -p.height + 5); // Pivot point
-    const angleRad = -(p.angle * Math.PI / 180); // - because canvas Y is flipped relative to unit circle
-    // But wait, my input logic was: 0=Right, 90=Up.
-    // Canvas rotation: + is CW. 0 is Right. -90 is Up.
-    // So if input is 90, I want -90 rotation.
-    ctx.rotate(-((p.angle) * Math.PI / 180));
+    // Calculate slope angle for tank rotation
+    // Sample terrain a bit left and right
+    const lookAhead = 10;
+    const yL = getTerrainHeight(p.x - lookAhead);
+    const yR = getTerrainHeight(p.x + lookAhead);
+    const slopeAngle = Math.atan2(yR - yL, lookAhead * 2);
+    ctx.rotate(slopeAngle);
 
-    ctx.fillStyle = '#555';
-    ctx.fillRect(0, -3, CONSTANTS.TURRET_LENGTH, 6);
-    ctx.restore();
+    // --- Realistic Tank Drawing ---
 
-    // Body
-    ctx.fillStyle = p.color;
-    // Simple tank shape (Trapezoid)
+    // 1. Tracks
+    ctx.fillStyle = '#333';
     ctx.beginPath();
-    ctx.moveTo(-p.width / 2, 0);
-    ctx.lineTo(p.width / 2, 0);
-    ctx.lineTo(p.width / 2 - 5, -p.height);
-    ctx.lineTo(-p.width / 2 + 5, -p.height);
-    ctx.closePath();
+    ctx.roundRect(-p.width / 2, -8, p.width, 8, 4);
     ctx.fill();
 
-    // Tracks
-    ctx.fillStyle = '#111';
-    ctx.fillRect(-p.width / 2, -4, p.width, 4);
+    // Wheels
+    const wheelCount = 3;
+    const wheelRadius = 3;
+    const wheelSpacing = (p.width - 8) / (wheelCount - 1);
+    const startX = -p.width / 2 + 4;
+
+    ctx.strokeStyle = '#777';
+    ctx.lineWidth = 1;
+
+    for (let i = 0; i < wheelCount; i++) {
+      const wx = startX + i * wheelSpacing;
+      const wy = -4;
+
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.rotate(p.wheelRotation || 0);
+
+      // Wheel rim
+      ctx.beginPath();
+      ctx.arc(0, 0, wheelRadius, 0, Math.PI * 2);
+      ctx.fillStyle = '#111';
+      ctx.fill();
+      ctx.stroke();
+
+      // Spokes
+      ctx.beginPath();
+      ctx.moveTo(-wheelRadius, 0);
+      ctx.lineTo(wheelRadius, 0);
+      ctx.moveTo(0, -wheelRadius);
+      ctx.lineTo(0, wheelRadius);
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    // 2. Chassis (Body)
+    ctx.fillStyle = p.color;
+    // Gradient for metallic look
+    const bodyGrad = ctx.createLinearGradient(0, -20, 0, 0);
+    bodyGrad.addColorStop(0, adjustColor(p.color, 20));
+    bodyGrad.addColorStop(1, adjustColor(p.color, -20));
+    ctx.fillStyle = bodyGrad;
+
+    ctx.beginPath();
+    ctx.moveTo(-p.width / 2 + 2, -8);
+    ctx.lineTo(p.width / 2 - 2, -8);
+    ctx.lineTo(p.width / 2 - 5, -18);
+    ctx.lineTo(-p.width / 2 + 5, -18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 3. Turret (Rotates with angle input)
+    ctx.save();
+    ctx.translate(0, -18); // Pivot on top of chassis
+
+    // Input Angle is 0-180. 0=Right, 90=Up, 180=Left.
+    // Canvas rotation: 0=Right, -90=Up.
+    // So we rotate by -angle.
+    // However, the tank body is ALREADY rotated by slope.
+    // We want the turret to point relative to the HORIZON, not the tank body?
+    // Usually in these games, angle is relative to tank body or horizon.
+    // Let's stick to relative to tank body for simplicity, or compensate for slope.
+    // Let's compensate for slope so 90 is always "Up" relative to gravity.
+    ctx.rotate(-slopeAngle); // Cancel body rotation
+    ctx.rotate(-(p.angle * Math.PI / 180));
+
+    // Barrel
+    ctx.fillStyle = '#555';
+    ctx.fillRect(0, -3, CONSTANTS.TURRET_LENGTH, 6);
+    ctx.strokeStyle = '#222';
+    ctx.strokeRect(0, -3, CONSTANTS.TURRET_LENGTH, 6);
+
+    // Turret Dome
+    ctx.beginPath();
+    ctx.arc(0, 0, 6, 0, Math.PI * 2);
+    ctx.fillStyle = bodyGrad;
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
 
     // Selection Ring
     if (p === getCurrentPlayer() && state.phase === 'AIMING') {
-      ctx.strokeStyle = '#fff';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.arc(0, -10, 30, 0, Math.PI * 2);
@@ -807,25 +1050,60 @@ function draw() {
   });
 
   // Projectiles
-  ctx.fillStyle = '#fff';
   state.projectiles.forEach(p => {
     ctx.beginPath();
-    ctx.arc(p.x, p.y, CONSTANTS.PROJECTILE_SIZE, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, p.weapon.id === 'nuke' ? 6 : 3, 0, Math.PI * 2);
+    ctx.fillStyle = p.weapon.color;
     ctx.fill();
+    // Trail
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+    ctx.lineTo(p.x - p.vx * 2, p.y - p.vy * 2);
+    ctx.strokeStyle = p.weapon.color;
+    ctx.stroke();
   });
 
   // Particles
   state.particles.forEach(p => {
+    ctx.globalAlpha = p.life;
     ctx.fillStyle = p.color;
-    ctx.globalAlpha = Math.max(0, p.life); // Prevent negative alpha
     ctx.beginPath();
-    // Size support
-    const size = p.size || (2 + Math.random() * 2);
-    ctx.arc(p.x, p.y, size, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, p.size || 2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = 1.0;
   });
+
+  // WINNER ANIMATION
+  if (state.winner) {
+    ctx.save();
+    ctx.translate(state.winner.x, state.winner.y - 60);
+
+    // Bounce animation
+    const bounce = Math.sin(Date.now() / 200) * 10;
+    ctx.translate(0, bounce);
+
+    ctx.font = 'bold 40px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff';
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 4;
+
+    const text = "WINNER!";
+    ctx.strokeText(text, 0, 0);
+    ctx.fillText(text, 0, 0);
+
+    ctx.font = '20px Arial';
+    ctx.fillStyle = '#ccc';
+    ctx.fillText("Click to Restart", 0, 30);
+
+    ctx.restore();
+  }
 }
+
+function adjustColor(color, amount) {
+  return '#' + color.replace(/^#/, '').replace(/../g, color => ('0' + Math.min(255, Math.max(0, parseInt(color, 16) + amount)).toString(16)).substr(-2));
+}
+
 
 function updateUI() {
   const p1 = state.players[0];
@@ -837,7 +1115,7 @@ function updateUI() {
   ui.p2HealthBar.style.width = `${p2.health}%`;
   ui.p2HealthText.innerText = `${p2.health}% (Score: ${p2.score})`;
 
-  ui.turnIndicator.innerText = `${current.name}'s Turn (Shot ${Math.floor(state.turnCount / 2) + 1}/5)`;
+  ui.turnIndicator.innerText = `${current.name}'s Turn`;
   ui.turnIndicator.style.color = current.color;
   ui.turnIndicator.style.borderColor = current.color;
 
